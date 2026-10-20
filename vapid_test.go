@@ -59,7 +59,10 @@ func TestVAPID(t *testing.T) {
 				t.Fatal("Could not decode VAPID private key")
 			}
 
-			privKey := generateVAPIDHeaderKeys(decodedVapidPrivateKey)
+			privKey, err := generateVAPIDHeaderKeys(decodedVapidPrivateKey)
+			if err != nil {
+				t.Fatal(err)
+			}
 			return privKey.Public(), nil
 		})
 

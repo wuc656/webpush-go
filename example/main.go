@@ -116,7 +116,16 @@ func main() {
 		}
 	})
 
-	http.Handle("/", http.FileServer(http.Dir(".")))
+	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/", "/index.html":
+			http.ServeFile(w, r, "index.html")
+		case "/service-worker.js":
+			http.ServeFile(w, r, "service-worker.js")
+		default:
+			http.NotFound(w, r)
+		}
+	})
 
 	log.Println("Server started on :8080")
 	log.Fatal(http.ListenAndServe(":8080", nil))

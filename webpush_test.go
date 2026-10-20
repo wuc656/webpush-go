@@ -33,6 +33,11 @@ func getStandardEncodedTestSubscription() *Subscription {
 }
 
 func TestSendNotificationToURLEncodedSubscription(t *testing.T) {
+	vapidPrivateKey, vapidPublicKey, err := GenerateVAPIDKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	tests := []struct {
 		authScheme AuthScheme
 	}{
@@ -48,8 +53,8 @@ func TestSendNotificationToURLEncodedSubscription(t *testing.T) {
 			Topic:           "test_topic",
 			TTL:             0,
 			Urgency:         "low",
-			VAPIDPublicKey:  "test-public",
-			VAPIDPrivateKey: "test-private",
+			VAPIDPublicKey:  vapidPublicKey,
+			VAPIDPrivateKey: vapidPrivateKey,
 			AuthScheme:      test.authScheme,
 		})
 		if err != nil {
@@ -67,6 +72,11 @@ func TestSendNotificationToURLEncodedSubscription(t *testing.T) {
 }
 
 func TestSendNotificationToStandardEncodedSubscription(t *testing.T) {
+	vapidPrivateKey, vapidPublicKey, err := GenerateVAPIDKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	tests := []struct {
 		authScheme AuthScheme
 	}{
@@ -81,8 +91,8 @@ func TestSendNotificationToStandardEncodedSubscription(t *testing.T) {
 			Topic:           "test_topic",
 			TTL:             0,
 			Urgency:         "low",
-			VAPIDPublicKey:  "test-public",
-			VAPIDPrivateKey: "testKey",
+			VAPIDPublicKey:  vapidPublicKey,
+			VAPIDPrivateKey: vapidPrivateKey,
 			AuthScheme:      test.authScheme,
 		})
 		if err != nil {

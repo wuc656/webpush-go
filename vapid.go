@@ -6,7 +6,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/base64"
-	"math/big"
+	"errors"
 	"net/url"
 	"strings"
 	"time"
@@ -41,26 +41,9 @@ func GenerateVAPIDKeys() (privateKey, publicKey string, err error) {
 	return
 }
 
-// Generates the ECDSA public and private keys for the JWT encryption
-func generateVAPIDHeaderKeys(privateKey []byte) *ecdsa.PrivateKey {
-	// Public key
-	curve := elliptic.P256()
-	px, py := curve.ScalarBaseMult(privateKey)
-
-	pubKey := ecdsa.PublicKey{
-		Curve: curve,
-		X:     px,
-		Y:     py,
-	}
-
-	// Private key
-	d := &big.Int{}
-	d.SetBytes(privateKey)
-
-	return &ecdsa.PrivateKey{
-		PublicKey: pubKey,
-		D:         d,
-	}
+// Generates the ECDSA private key for the JWT encryption
+func generateVAPIDHeaderKeys(privateKey []byte) (*ecdsa.PrivateKey, error) {
+	return ecdsa.ParseRawPrivateKey(elliptic.P256(), privateKey)
 }
 
 // generateVAPIDHeaders generates the VAPID headers.
@@ -78,9 +61,12 @@ func generateVAPIDHeaders(
 	if err != nil {
 		return nil, err
 	}
+	if subURL.Scheme == "" || subURL.Host == "" {
+		return nil, errors.New("endpoint must be a valid absolute URL")
+	}
 
-	// Unless subscriber is an HTTPS URL, assume an e-mail address
-	if !strings.HasPrefix(subscriber, "https:") {
+	// Unless subscriber is an HTTPS URL or already has a mailto scheme, assume an e-mail address
+	if !strings.HasPrefix(subscriber, "https:") && !strings.HasPrefix(subscriber, "mailto:") {
 		subscriber = "mailto:" + subscriber
 	}
 
@@ -96,7 +82,10 @@ func generateVAPIDHeaders(
 		return nil, err
 	}
 
-	privKey := generateVAPIDHeaderKeys(decodedVapidPrivateKey)
+	privKey, err := generateVAPIDHeaderKeys(decodedVapidPrivateKey)
+	if err != nil {
+		return nil, err
+	}
 
 	// Sign token with private key
 	jwtString, err := token.SignedString(privKey)

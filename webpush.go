@@ -14,12 +14,22 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
-const MaxRecordSize uint32 = 4096
+const (
+	// MaxRecordSize is the maximum record size per RFC 8188.
+	MaxRecordSize uint32 = 4096
+	// MinRecordSize is the minimum record size per RFC 8291 (86 bytes header + 16 bytes auth tag + 1 byte delimiter).
+	MinRecordSize uint32 = 103
+)
 
-var ErrMaxPadExceeded = errors.New("payload has exceeded the maximum length")
+var (
+	ErrMaxPadExceeded = errors.New("payload has exceeded the maximum length")
+	ErrNilSubscription = errors.New("subscription cannot be nil")
+	ErrInvalidRecordSize = errors.New("record size is smaller than minimum required")
+)
 
 // saltFunc generates a salt of 16 bytes
 var saltFunc = func() ([]byte, error) {
@@ -72,6 +82,13 @@ func SendNotification(message []byte, s *Subscription, options *Options) (*http.
 // Message Encryption for Web Push, and VAPID protocols.
 // FOR MORE INFORMATION SEE RFC8291: https://datatracker.ietf.org/doc/rfc8291
 func SendNotificationWithContext(ctx context.Context, message []byte, s *Subscription, options *Options) (*http.Response, error) {
+	if s == nil {
+		return nil, ErrNilSubscription
+	}
+	if options == nil {
+		options = &Options{}
+	}
+
 	// Authentication secret (auth_secret)
 	authSecret, err := decodeSubscriptionKey(s.Keys.Auth)
 	if err != nil {
@@ -152,6 +169,8 @@ func SendNotificationWithContext(ctx context.Context, message []byte, s *Subscri
 	recordSize := options.RecordSize
 	if recordSize == 0 {
 		recordSize = MaxRecordSize
+	} else if recordSize < MinRecordSize {
+		return nil, ErrInvalidRecordSize
 	}
 
 	recordLength := int(recordSize) - 16
@@ -230,33 +249,20 @@ func SendNotificationWithContext(ctx context.Context, message []byte, s *Subscri
 	}
 
 	// Send the request
-	var client HTTPClient
-	if options.HTTPClient != nil {
-		client = options.HTTPClient
-	} else {
-		client = &http.Client{}
+	client := options.HTTPClient
+	if client == nil {
+		client = http.DefaultClient
 	}
 
 	return client.Do(req)
 }
 
 // decodeSubscriptionKey decodes a base64 subscription key.
-// if necessary, add "=" padding to the key for URL decode
 func decodeSubscriptionKey(key string) ([]byte, error) {
-	// "=" padding
-	switch rem := len(key) % 4; rem {
-	case 1:
-		key += "==="
-	case 2:
-		key += "=="
-	case 3:
-		key += "="
-	}
-
-	bytes, err := base64.StdEncoding.DecodeString(key)
+	bytes, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(key, "="))
 	if err == nil {
 		return bytes, nil
 	}
 
-	return base64.URLEncoding.DecodeString(key)
+	return base64.RawStdEncoding.DecodeString(strings.TrimRight(key, "="))
 }
