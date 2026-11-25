@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unsafe"
 )
 
 const (
@@ -132,24 +133,40 @@ func SendNotificationWithContext(ctx context.Context, message []byte, s *Subscri
 	hash := sha256.New
 
 	// ikm
-	prkInfo := make([]byte, 0, len("WebPush: info\x00")+len(dh)+len(localPublicKey))
-	prkInfo = append(prkInfo, "WebPush: info\x00"...)
-	prkInfo = append(prkInfo, dh...)
-	prkInfo = append(prkInfo, localPublicKey...)
+	const webPushInfoPrefix = "WebPush: info\x00"
+	prkInfoLen := len(webPushInfoPrefix) + len(dh) + len(localPublicKey)
+	var prkInfoBuf [144]byte
+	var prkInfo string
+	if prkInfoLen <= len(prkInfoBuf) {
+		n := copy(prkInfoBuf[:], webPushInfoPrefix)
+		n += copy(prkInfoBuf[n:], dh)
+		n += copy(prkInfoBuf[n:], localPublicKey)
+		prkInfo = unsafe.String(&prkInfoBuf[0], n)
+	} else {
+		buf := make([]byte, 0, prkInfoLen)
+		buf = append(buf, webPushInfoPrefix...)
+		buf = append(buf, dh...)
+		buf = append(buf, localPublicKey...)
+		prkInfo = unsafe.String(&buf[0], len(buf))
+	}
 
-	ikm, err := hkdf.Key(hash, sharedECDHSecret, authSecret, string(prkInfo), 32)
+	ikm, err := hkdf.Key(hash, sharedECDHSecret, authSecret, prkInfo, 32)
 	if err != nil {
 		return nil, err
 	}
 
-	// Derive Content Encryption Key
-	contentEncryptionKey, err := hkdf.Key(hash, ikm, salt, "Content-Encoding: aes128gcm\x00", 16)
+	// Derive Content Encryption Key and Nonce from a single PRK extraction
+	prk, err := hkdf.Extract(hash, ikm, salt)
 	if err != nil {
 		return nil, err
 	}
 
-	// Derive the Nonce
-	nonce, err := hkdf.Key(hash, ikm, salt, "Content-Encoding: nonce\x00", 12)
+	contentEncryptionKey, err := hkdf.Expand(hash, prk, "Content-Encoding: aes128gcm\x00", 16)
+	if err != nil {
+		return nil, err
+	}
+
+	nonce, err := hkdf.Expand(hash, prk, "Content-Encoding: nonce\x00", 12)
 	if err != nil {
 		return nil, err
 	}
@@ -174,34 +191,29 @@ func SendNotificationWithContext(ctx context.Context, message []byte, s *Subscri
 	}
 
 	recordLength := int(recordSize) - 16
-
-	// Encryption Content-Coding Header
-	record := make([]byte, 0, int(recordSize))
-	record = append(record, salt...)
-
-	var rs [4]byte
-	binary.BigEndian.PutUint32(rs[:], recordSize)
-
-	record = append(record, rs[:]...)
-	record = append(record, byte(len(localPublicKey)))
-	record = append(record, localPublicKey...)
-
-	// Avoid data races by copying the message data
-	maxPayloadLen := recordLength - len(record)
-	payloadLen := len(message) + 1
-	if payloadLen > maxPayloadLen {
+	headerLen := len(salt) + 4 + 1 + len(localPublicKey)
+	maxPayloadLen := recordLength - headerLen
+	if len(message)+1 > maxPayloadLen {
 		return nil, ErrMaxPadExceeded
 	}
 
-	data := make([]byte, maxPayloadLen)
-	copy(data, message)
+	// Allocate a single buffer for header + padded plaintext + GCM tag
+	record := make([]byte, headerLen+maxPayloadLen, int(recordSize))
 
-	// Pad content to max record size - 16 - header
-	// Padding ending delimiter
-	data[len(message)] = 0x02
+	// Encryption Content-Coding Header
+	n := copy(record, salt)
+	binary.BigEndian.PutUint32(record[n:], recordSize)
+	n += 4
+	record[n] = byte(len(localPublicKey))
+	n++
+	copy(record[n:], localPublicKey)
 
-	// Compose the ciphertext
-	record = gcm.Seal(record, nonce, data, nil)
+	// Copy message and set padding ending delimiter (remaining bytes are already zero)
+	copy(record[headerLen:], message)
+	record[headerLen+len(message)] = 0x02
+
+	// Compose the ciphertext in place
+	record = gcm.Seal(record[:headerLen], nonce, record[headerLen:], nil)
 
 	// POST request
 	if ctx == nil {
@@ -259,10 +271,15 @@ func SendNotificationWithContext(ctx context.Context, message []byte, s *Subscri
 
 // decodeSubscriptionKey decodes a base64 subscription key.
 func decodeSubscriptionKey(key string) ([]byte, error) {
-	bytes, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(key, "="))
+	key = strings.TrimRight(key, "=")
+	if strings.ContainsAny(key, "+/") {
+		return base64.RawStdEncoding.DecodeString(key)
+	}
+
+	bytes, err := base64.RawURLEncoding.DecodeString(key)
 	if err == nil {
 		return bytes, nil
 	}
 
-	return base64.RawStdEncoding.DecodeString(strings.TrimRight(key, "="))
+	return base64.RawStdEncoding.DecodeString(key)
 }

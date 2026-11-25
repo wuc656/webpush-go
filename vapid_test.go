@@ -71,7 +71,7 @@ func TestVAPID(t *testing.T) {
 			expectedSub := fmt.Sprintf("mailto:%s", sub)
 			if expectedSub != claims["sub"] {
 				t.Fatalf(
-					"Incorreect mailto, expected=%s, got=%s",
+					"Incorrect mailto, expected=%s, got=%s",
 					expectedSub,
 					claims["sub"],
 				)
@@ -152,5 +152,45 @@ func getTokenFromAuthorizationHeader(tokenHeader string, authScheme AuthScheme, 
 		}
 
 		return tsplit[1][:len(tsplit[1])-1]
+	}
+}
+
+func TestVAPIDEdgeCases(t *testing.T) {
+	vapidPrivateKey, vapidPublicKey, err := GenerateVAPIDKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp := time.Now().Add(time.Hour)
+
+	if _, err := generateVAPIDHeaders("", "test@example.com", vapidPublicKey, vapidPrivateKey, exp, Vapid); err == nil {
+		t.Fatal("expected error for empty endpoint")
+	}
+	if _, err := generateVAPIDHeaders("/relative/path", "test@example.com", vapidPublicKey, vapidPrivateKey, exp, Vapid); err == nil {
+		t.Fatal("expected error for relative endpoint")
+	}
+	if _, err := generateVAPIDHeaders("https://example.com/push", "test@example.com", vapidPublicKey, "invalid-key", exp, Vapid); err == nil {
+		t.Fatal("expected error for invalid VAPID private key")
+	}
+
+	for _, tc := range []struct {
+		sub  string
+		want string
+	}{
+		{"mailto:already@example.com", "mailto:already@example.com"},
+		{"https://example.com/contact", "https://example.com/contact"},
+	} {
+		headers, err := generateVAPIDHeaders("https://example.com/push", tc.sub, vapidPublicKey, vapidPrivateKey, exp, WebPush)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokenString := getTokenFromAuthorizationHeader(headers["Authorization"], WebPush, t)
+		token, _, err := jwt.NewParser().ParseUnverified(tokenString, jwt.MapClaims{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		claims := token.Claims.(jwt.MapClaims)
+		if claims["sub"] != tc.want {
+			t.Fatalf("expected sub %q, got %q", tc.want, claims["sub"])
+		}
 	}
 }
